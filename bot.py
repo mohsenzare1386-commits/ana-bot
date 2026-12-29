@@ -4,27 +4,27 @@ from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import ApplicationBuilder, ContextTypes, CommandHandler, MessageHandler, CallbackQueryHandler, filters
 import google.generativeai as genai
 
-# تنظیمات لاگ‌گیری
+# تنظیمات لاگ‌گیری برای رصد ربات
 logging.basicConfig(
     format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
     level=logging.INFO
 )
 logger = logging.getLogger(__name__)
 
-# خواندن کلیدها از متغیرهای محیطی رندر
+# خواندن توکن‌ها از متغیرهای محیطی Render
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
 
-# تنظیم گوگل جمنای
+# تنظیم کلید API گوگل جمنای
 genai.configure(api_key=GEMINI_API_KEY)
 
-# دیکشنری برای ذخیره شخصیت انتخاب شده هر کاربر (پیش‌فرض Playful است)
+# ذخیره شخصیت انتخابی هر کاربر (پیش‌فرض: شیطون)
 user_personas = {}
 
-# دستور /start و نمایش منوی انتخاب شخصیت
+# دستور /start که همون اول کار منو رو باز میکنه
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user_id = update.effective_user.id
-    user_personas[user_id] = "playful" # پیش‌فرض
+    user_personas[user_id] = "playful" # حالت پیش‌فرض اولیه
     
     keyboard = [
         [InlineKeyboardButton("😜 شیطون و بازیگوش (Playful)", callback_data="playful")],
@@ -36,7 +36,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     
     welcome_text = (
         "سلام محسن جان! من «آنا» هستم، ربات مجازی تو! 🤖💖\n\n"
-        "لطفاً از منوی زیر یکی از حالت‌های شخصیتی من رو انتخاب کن تا بر اساس اون با هم گپ بزنیم:"
+        "به دنیای خودمون خوش اومدی! اول از همه، از منوی زیر یکی از حالت‌های شخصیتی من رو انتخاب کن تا بر همون اساس باهات حرف بزنم:"
     )
     
     if update.message:
@@ -44,7 +44,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     elif update.callback_query:
         await update.callback_query.message.edit_text(welcome_text, reply_markup=reply_markup)
 
-# مدیریت کلیک رو دکمه‌های منو
+# مدیریت انتخاب دکمه‌ها توسط کاربر
 async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
     await query.answer()
@@ -55,27 +55,26 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     
     persona_names = {
         "playful": "😜 شیطون و بازیگوش",
-        "flirty": "😘 دلبری",
-        "smart": "🧠 باهوش",
-        "simple": "🌸 ساده و صمیمی"
+        "flirty": "😘 دلبری و پر از احساس",
+        "smart": "🧠 باهوش و اهل منطق",
+        "simple": "🌸 ساده و خودمانی"
     }
     
     await query.edit_message_text(
-        text=f"عالی شد! حالت شخصیت من به **{persona_names.get(selected_persona, 'جدید')}** تغییر کرد. حالا هر چی دوست داری بهم بگو عزیزم! 💕"
+        text=f"عالی شد محسن جان! شخصیت من به **{persona_names.get(selected_persona, 'جدید')}** تغییر کرد. حالا هر چی دوست داری بهم بگو تا با هم گپ بزنیم! 💕"
     )
 
-# هندلر پیام‌ها و ارتباط با جمنای
+# هندلر پیام‌های متنی و ارتباط با گوگل جمنای
 async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user_message = update.message.text
     user_id = update.effective_user.id
     
-    # گرفتن شخصیت انتخاب شده کاربر (اگر انتخاب نکرده بود پیش‌فرض playful)
+    # گرفتن شخصیت انتخابی کاربر (اگر انتخاب نکرده بود همون playful در نظر گرفته میشه)
     persona = user_personas.get(user_id, "playful")
     
-    # پرامپت‌های شخصیت‌ها
     prompts = {
         "playful": "تو یک دوست دختر مجازی به نام آنا هستی که بسیار شیطون، بازیگوش، پرانرژی و بامزه است. با لحنی صمیمی، پر از ایموجی و پرانرژی جواب بده.",
-        "flirty": "تو آنا هستی، یک دوست دختر مجازی بسیار مهربان، احساسی، دلبر و لوند که عاشقانه و با کلمات قشنگ با کاربر صحبت می‌کند.",
+        "flirty": "تو آنا هستی، یک دوست دختر مجازی بسیار مهربان، احساسی، دلبر و لوند که عاشقانه، بااحساس و با کلمات قشنگ با کاربر صحبت می‌کند.",
         "smart": "تو آنا هستی، یک دوست دختر مجازی بسیار باهوش، اهل مطالعه، دقیق و منطقی که در عین صمیمیت، مشاوره‌های خوب و عاقلانه می‌دهد.",
         "simple": "تو آنا هستی، یک دوست دختر مجازی کاملاً ساده، صمیمی، خودمانی و بی‌ریا که مثل یک دوست همیشگی و راحت گپ می‌زند."
     }
@@ -83,9 +82,9 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     persona_prompt = prompts.get(persona, prompts["playful"])
 
     try:
-        # استفاده از مدل پایدار و اصلاح شده جمنای
+        # استفاده از مدل پایدار و قدرتمند gemini-pro
         model = genai.GenerativeModel(
-            model_name="gemini-1.5-flash",
+            model_name="gemini-pro",
             system_instruction=persona_prompt
         )
         response = model.generate_content(user_message)
@@ -95,13 +94,13 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     except Exception as e:
         logger.error(f"خطا در ارتباط با جمنای: {e}")
-        # بعد از اطمینان از رفع خطا، این پیام رو به حالت بامزه برمی‌گردونیم
-        await update.message.reply_text(f"وای محسن جان، مغزم واسه یه لحظه هنگ کرد! (ارور: {e}) 🤖🥺")
+        await update.message.reply_text(f"وای محسن جان، مغزم واسه یه لحظه هنگ کرد! (جزئیات ارور: {e}) 🤖🥺")
 
 def main():
+    # ساخت اپلیکیشن تلگرام
     app = ApplicationBuilder().token(TELEGRAM_BOT_TOKEN).build()
 
-    # ثبت هندلرها
+    # تعریف دستورات و هندلرها
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CallbackQueryHandler(button_callback))
     app.add_handler(MessageHandler(filters.TEXT & (~filters.COMMAND), handle_message))
