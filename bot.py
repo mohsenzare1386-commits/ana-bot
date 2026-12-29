@@ -109,7 +109,8 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     
     except Exception as e:
         logger.error(f"خطا در ارتباط با جمنای: {e}")
-        await update.message.reply_text("وای محسن جان، مغزم واسه یه لحظه هنگ کرد! دوباره بگو عزیزم... 🥺🤖")
+        await update.message.reply_text(f"ارور اصلی اینه: {e}")
+
 
 def main():
     # راه‌اندازی ربات با توکن
