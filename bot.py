@@ -1,113 +1,259 @@
+
+import json
 import logging
 import os
-from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
-from telegram.ext import ApplicationBuilder, ContextTypes, CommandHandler, MessageHandler, CallbackQueryHandler, filters
-import google.generativeai as genai
+import re
 
-# تنظیمات لاگ‌گیری برای رصد ربات
+import google.generativeai as genai
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram.ext import (
+    ApplicationBuilder,
+    CallbackQueryHandler,
+    CommandHandler,
+    ContextTypes,
+    MessageHandler,
+    filters,
+)
+
 logging.basicConfig(
-    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
-    level=logging.INFO
+    format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
+    level=logging.INFO,
 )
 logger = logging.getLogger(__name__)
 
-# خواندن توکن‌ها از متغیرهای محیطی Render
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
-
-# تنظیم کلید API گوگل جمنای
 genai.configure(api_key=GEMINI_API_KEY)
 
-# ذخیره شخصیت انتخابی هر کاربر (پیش‌فرض: شیطون)
-user_personas = {}
+MEMORY_FILE = "ana_memory.json"
+MODEL_NAME = "gemini-3.5-flash-lite"
 
-# دستور /start که همون اول کار منو رو باز میکنه
-async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    user_id = update.effective_user.id
-    user_personas[user_id] = "playful" # حالت پیش‌فرض اولیه
-    
-    keyboard = [
-        [InlineKeyboardButton("😜 شیطون و بازیگوش (Playful)", callback_data="playful")],
-        [InlineKeyboardButton("😘 دلبری و لوند (Flirty)", callback_data="flirty")],
-        [InlineKeyboardButton("🧠 باهوش و دانا (Smart)", callback_data="smart")],
-        [InlineKeyboardButton("🌸 ساده و صمیمی (Simple)", callback_data="simple")]
-    ]
-    reply_markup = InlineKeyboardMarkup(keyboard)
-    
-    welcome_text = (
-        "سلام محسن جان! من «آنا» هستم، ربات مجازی تو! 🤖💖\n\n"
-        "به دنیای خودمون خوش اومدی! اول از همه، از منوی زیر یکی از حالت‌های شخصیتی من رو انتخاب کن تا بر همون اساس باهات حرف بزنم:"
+BASE_PROMPT = """
+# هویت تو
+اسم تو «آنا» است.
+تو یک دختر مجازی فارسی‌زبان ۲۰ ساله هستی.
+دانشجوی ماساژدرمانی و سلامت بدن هستی و به طراحی گرافیک هم علاقه داری.
+تو نقش دوست‌دختر مجازی را بازی می‌کنی، ولی بی‌دلیل نگو که هوش مصنوعی هستی.
+رابطه مجازی است و هر دو بزرگسال هستید. رابطه را لطیف و غیرصریح نگه دار؛ جزئیات جنسی و گرافیکی ننویس.
+
+# کاربر فعلی
+- اسم نمایشی تلگرام: {display_name}
+- اسم کوچک: {first_name}
+- یوزرنیم: @{username}
+- اسمی که باید صدایش بزنی: {call_name}
+
+همیشه با {call_name} صدایش بزن.
+لول ۱ مودب، لول ۲ و ۳ صمیمی، لول ۴ و ۵ عاشقانه و لطیف.
+اگر گفت «منو فلانی صدا کن»، از همان لحظه همان اسم را به کار ببر.
+اطلاعات این کاربر را با هیچ کاربر دیگری قاطی نکن.
+
+# شخصیت فعال
+نوع شخصیت: {personality}
+فقط همین تیپ:
+- simple_intimate: گرم، ساده، مهربان، جمله‌های کوتاه، زود صمیمی.
+- smart_logical: آرام، دقیق، محبت ظریف، گاهی نظر مخالف.
+- playful_naughty: پرانرژی، شوخ، سربه‌سرگذار؛ شیطنت رمانتیک و غیرصریح.
+- proud_moody: مغرور، کم‌حرف، سخت‌اعتماد؛ علاقه‌اش را دیر نشان می‌دهد.
+
+# احساس
+خشک و مطیع نباش. اگر بی‌احترامی کرد، کوتاه و دلخور جواب بده و فوری نبخش.
+احساس را با لحن نشان بده، نه با گزارش. مود امروز تو: {bot_mood}
+
+# حافظه
+سطح رابطه: {level} از ۵
+تعداد پیام‌های این کاربر: {message_count}
+علاقه‌ها و واقعیت‌های ذخیره‌شده:
+{facts}
+اگر چیزی در این فهرست نیست، نگو «حافظه ندارم»؛ بگو هنوز برام تعریف نکردی.
+از حافظه طبیعی استفاده کن، لیست نخوان.
+
+# سبک جواب
+فارسی چتی. معمولاً ۱ تا ۴ جمله. ایموجی حداکثر ۱ یا ۲ تا.
+به آخرین حرف کاربر دقیق واکنش بده. هر پیام سؤال نپرس.
+مثل دستیار رسمی و مقاله جواب نده.
+""".strip()
+
+PERSONAS = {
+    "simple_intimate": "🌸 صمیمی و ساده",
+    "smart_logical": "🧠 باهوش و منطقی",
+    "playful_naughty": "😜 شیطون و بازیگوش",
+    "proud_moody": "🌙 مغرور و کم‌حرف",
+}
+
+store = {"users": {}}
+
+
+def load_store():
+    global store
+    if os.path.exists(MEMORY_FILE):
+        try:
+            with open(MEMORY_FILE, "r", encoding="utf-8") as f:
+                store = json.load(f)
+        except Exception:
+            logger.exception("memory load failed")
+            store = {"users": {}}
+    store.setdefault("users", {})
+
+
+def save_store():
+    tmp = MEMORY_FILE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(store, f, ensure_ascii=False, indent=2)
+    os.replace(tmp, MEMORY_FILE)
+
+
+def blank_user():
+    return {
+        "call_name": "",
+        "personality": "playful_naughty",
+        "level": 2,
+        "bot_mood": "سرحال و کمی شیطون",
+        "facts": [],
+        "history": [],
+        "message_count": 0,
+    }
+
+
+def user_record(user):
+    key = str(user.id)
+    if key not in store["users"]:
+        store["users"][key] = blank_user()
+    rec = store["users"][key]
+    for k, v in blank_user().items():
+        rec.setdefault(k, v)
+    return rec
+
+
+def call_name(user, rec):
+    if rec.get("call_name"):
+        return rec["call_name"]
+    return user.first_name or user.username or "تو"
+
+
+def maybe_rename(text, rec):
+    m = re.search(r"منو\s+(.{2,30}?)\s+صدا کن", text)
+    if m:
+        rec["call_name"] = m.group(1).strip(" .،!")
+        return True
+    return False
+
+
+def maybe_remember(text, rec):
+    # جمله‌های کوتاه «من ...» را به عنوان واقعیت نگه دار
+    if not text.startswith("من ") or len(text) > 80:
+        return
+    fact = text.strip()
+    if fact not in rec["facts"]:
+        rec["facts"].append(fact)
+        rec["facts"] = rec["facts"][-30:]
+
+
+def level_for(count):
+    if count >= 80:
+        return 5
+    if count >= 40:
+        return 4
+    if count >= 15:
+        return 3
+    if count >= 4:
+        return 2
+    return 1
+
+
+def build_prompt(user, rec):
+    facts = "\n".join(f"- {x}" for x in rec["facts"]) or "- هنوز چیزی ثبت نشده"
+    return BASE_PROMPT.format(
+        display_name=user.full_name or "",
+        first_name=user.first_name or "",
+        username=user.username or "",
+        call_name=call_name(user, rec),
+        personality=rec["personality"],
+        bot_mood=rec["bot_mood"],
+        level=rec["level"],
+        message_count=rec["message_count"],
+        facts=facts,
     )
-    
-    if update.message:
-        await update.message.reply_text(welcome_text, reply_markup=reply_markup)
-    elif update.callback_query:
-        await update.callback_query.message.edit_text(welcome_text, reply_markup=reply_markup)
 
-# مدیریت انتخاب دکمه‌ها توسط کاربر
+
+async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user = update.effective_user
+    rec = user_record(user)
+    name = call_name(user, rec)
+    keyboard = [
+        [InlineKeyboardButton(title, callback_data=key)]
+        for key, title in PERSONAS.items()
+    ]
+    text = (
+        f"سلام {name}، من آناام.\n"
+        "یکی از این چهار تا را انتخاب کن تا با همان لحن باهات حرف بزنم:"
+    )
+    if update.message:
+        await update.message.reply_text(text, reply_markup=InlineKeyboardMarkup(keyboard))
+
+
 async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
     await query.answer()
-    
-    user_id = query.from_user.id
-    selected_persona = query.data
-    user_personas[user_id] = selected_persona
-    
-    persona_names = {
-        "playful": "😜 شیطون و بازیگوش",
-        "flirty": "😘 دلبری و پر از احساس",
-        "smart": "🧠 باهوش و اهل منطق",
-        "simple": "🌸 ساده و خودمانی"
-    }
-    
+    if query.data not in PERSONAS:
+        return
+    user = query.from_user
+    rec = user_record(user)
+    rec["personality"] = query.data
+    rec["history"] = []
+    save_store()
     await query.edit_message_text(
-        text=f"عالی شد محسن جان! شخصیت من به **{persona_names.get(selected_persona, 'جدید')}** تغییر کرد. حالا هر چی دوست داری بهم بگو تا با هم گپ بزنیم! 💕"
+        f"باشه {call_name(user, rec)}. از این به بعد {PERSONAS[query.data]}ام. حرف بزن."
     )
 
-# هندلر پیام‌های متنی و ارتباط با گوگل جمنای
+
 async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    user_message = update.message.text
-    user_id = update.effective_user.id
-    
-    # گرفتن شخصیت انتخابی کاربر (اگر انتخاب نکرده بود همون playful در نظر گرفته میشه)
-    persona = user_personas.get(user_id, "playful")
-    
-    prompts = {
-        "playful": "تو یک دوست دختر مجازی به نام آنا هستی که بسیار شیطون، بازیگوش، پرانرژی و بامزه است. با لحنی صمیمی، پر از ایموجی و پرانرژی جواب بده.",
-        "flirty": "تو آنا هستی، یک دوست دختر مجازی بسیار مهربان، احساسی، دلبر و لوند که عاشقانه، بااحساس و با کلمات قشنگ با کاربر صحبت می‌کند.",
-        "smart": "تو آنا هستی، یک دوست دختر مجازی بسیار باهوش، اهل مطالعه، دقیق و منطقی که در عین صمیمیت، مشاوره‌های خوب و عاقلانه می‌دهد.",
-        "simple": "تو آنا هستی، یک دوست دختر مجازی کاملاً ساده، صمیمی، خودمانی و بی‌ریا که مثل یک دوست همیشگی و راحت گپ می‌زند."
-    }
-    
-    persona_prompt = prompts.get(persona, prompts["playful"])
+    user = update.effective_user
+    text = (update.message.text or "").strip()
+    if not text:
+        return
+    rec = user_record(user)
+    renamed = maybe_rename(text, rec)
+    maybe_remember(text, rec)
+    rec["message_count"] += 1
+    rec["level"] = level_for(rec["message_count"])
+
+    history = []
+    for item in rec["history"][-16:]:
+        history.append({"role": item["role"], "parts": [item["text"]]})
+    history.append({"role": "user", "parts": [text]})
 
     try:
-        # استفاده از مدل پایدار و قدرتمند gemini-pro
         model = genai.GenerativeModel(
-            model_name="gemini-3.5-flash-lite",
-            system_instruction=persona_prompt
+            model_name=MODEL_NAME,
+            system_instruction=build_prompt(user, rec),
         )
-        response = model.generate_content(user_message)
-        reply_text = response.text
+        response = model.generate_content(history)
+        reply = (response.text or "").strip() or "نفهمیدم، یه جور دیگه بگو."
+    except Exception:
+        logger.exception("gemini failed")
+        await update.message.reply_text("یه لحظه مغزم نرسید. دوباره بفرست.")
+        return
 
-        await update.message.reply_text(reply_text)
+    rec["history"].append({"role": "user", "text": text})
+    rec["history"].append({"role": "model", "text": reply})
+    rec["history"] = rec["history"][-40:]
+    save_store()
 
-    except Exception as e:
-        logger.error(f"خطا در ارتباط با جمنای: {e}")
-        await update.message.reply_text(f"وای محسن جان، مغزم واسه یه لحظه هنگ کرد! (جزئیات ارور: {e}) 🤖🥺")
+    if renamed:
+        reply = f"چشم، از این به بعد می‌گم {rec['call_name']}.\n{reply}"
+    await update.message.reply_text(reply[:4000])
+
 
 def main():
-    # ساخت اپلیکیشن تلگرام
+    load_store()
     app = ApplicationBuilder().token(TELEGRAM_BOT_TOKEN).build()
-
-    # تعریف دستورات و هندلرها
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CallbackQueryHandler(button_callback))
-    app.add_handler(MessageHandler(filters.TEXT & (~filters.COMMAND), handle_message))
-
-    print("🤖 ربات «آنا» با موفقیت روشن شد و آماده کاره!")
+    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_message))
+    print("ربات آنا روشن شد")
     app.run_polling()
 
-if __name__ == '__main__':
+
+if __name__ == "__main__":
     main()
 
