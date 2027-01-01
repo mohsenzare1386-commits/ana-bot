@@ -84,7 +84,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     try:
         # استفاده از مدل پایدار و قدرتمند gemini-pro
         model = genai.GenerativeModel(
-            model_name="gemini-2.5-flash",
+            model_name="gemini-3.5-flash-lite",
             system_instruction=persona_prompt
         )
         response = model.generate_content(user_message)
