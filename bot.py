@@ -1,11 +1,9 @@
-i
 import json
 import logging
 import os
 import re
 import sqlite3
-from datetime import datetime
-from zoneinfo import ZoneInfo
+from datetime import datetime, timedelta, timezone
 
 import google.generativeai as genai
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
@@ -27,7 +25,7 @@ genai.configure(api_key=GEMINI_API_KEY)
 
 DB_FILE = "ana.sqlite"
 MODEL_NAME = "gemini-3.5-flash-lite"
-TZ = ZoneInfo("Asia/Tehran")
+IRAN = timezone(timedelta(hours=3, minutes=30))
 
 LEVELS = {
     1: "مبتدی",
@@ -182,7 +180,7 @@ def add_message(uid, role, text):
     with db() as c:
         c.execute(
             "INSERT INTO messages (user_id, role, text, created) VALUES (?,?,?,?)",
-            (uid, role, text, datetime.now(TZ).isoformat(timespec="minutes")),
+            (uid, role, text, datetime.now(IRAN).isoformat(timespec="minutes")),
         )
         c.execute(
             """
@@ -226,8 +224,8 @@ def last_seen_text(raw):
     try:
         then = datetime.fromisoformat(raw)
         if then.tzinfo is None:
-            then = then.replace(tzinfo=TZ)
-        mins = int((datetime.now(TZ) - then).total_seconds() // 60)
+            then = then.replace(tzinfo=IRAN)
+        mins = int((datetime.now(IRAN) - then).total_seconds() // 60)
     except Exception:
         return "نامشخص"
     if mins < 20:
@@ -293,7 +291,7 @@ def persona_keyboard():
 
 
 def tehran_now():
-    return datetime.now(TZ)
+    return datetime.now(IRAN)
 
 
 def time_text():
@@ -441,3 +439,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+
