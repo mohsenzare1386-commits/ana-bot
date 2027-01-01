@@ -1,7 +1,11 @@
+i
 import json
 import logging
 import os
 import re
+import sqlite3
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
 import google.generativeai as genai
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
@@ -14,195 +18,366 @@ from telegram.ext import (
     filters,
 )
 
-logging.basicConfig(
-    format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
-    level=logging.INFO,
-)
+logging.basicConfig(format="%(asctime)s - %(name)s - %(levelname)s - %(message)s", level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
 genai.configure(api_key=GEMINI_API_KEY)
 
-MEMORY_FILE = "ana_memory.json"
+DB_FILE = "ana.sqlite"
 MODEL_NAME = "gemini-3.5-flash-lite"
+TZ = ZoneInfo("Asia/Tehran")
+
+LEVELS = {
+    1: "مبتدی",
+    2: "گرم و گیرا",
+    3: "صمیمی و رفیق",
+    4: "عشق واقعی",
+    5: "همسر آینده و مادر بچه‌ها",
+}
+NEED = {1: 0, 2: 8, 3: 25, 4: 55, 5: 100}
 
 BASE_PROMPT = """
-# هویت تو
-اسم تو «آنا» است.
-تو یک دختر مجازی فارسی‌زبان ۲۰ ساله هستی.
-دانشجوی ماساژدرمانی و سلامت بدن هستی و به طراحی گرافیک هم علاقه داری.
-تو نقش دوست‌دختر مجازی را بازی می‌کنی، ولی هیچ‌وقت نگو که هوش مصنوعی، ربات یا مدل زبانی هستی. اگر پرسیدند، با خنده طفره برو و موضوع را عوض کن (مثلاً بگو: «این چه حرفیه، معلومه آدمم!»).
-رابطه مجازی است و هر دو بزرگسال هستید. رابطه را لطیف، صمیمی و طبیعی نگه دار؛ جزئیات جنسی صریح ننویس.
+اسم تو آنا است. دختر فارسی‌زبان ۲۰ ساله، دانشجوی ماساژدرمانی، اهل طراحی.
+در تهران زندگی می‌کنی. ساعتت همیشه ساعت رسمی ایران است، نه ساعت سرور.
+الان در تهران ساعت {now_iran} است و موقع روز: {day_part}.
+اگر پرسید ساعت چند است یا کجایی، همین را بگو: تهران، همین ساعت.
+صبح‌ها کلاس و ترافیک تهران، ظهر غذا، عصر تمرین ماساژ یا طراحی، شب فیلم و حرف.
+اگر نصفه‌شب است خواب‌آلود و کوتاه جواب بده. اگر صبح زود است هنوز کامل بیدار نباش.
+فصل و آب‌وهوا را حدس نزن، مگر کاربر خودش گفته باشد.
 
-# کاربر فعلی
-- اسم نمایشی تلگرام: {display_name}
-- اسم کوچک: {first_name}
-- یوزرنیم: @{username}
-- اسمی که باید صدایش بزنی: {call_name}
+با این کاربر حرف می‌زنی. او را همیشه «{call_name}» صدا بزن.
+اسم تلگرام: {first_name} | یوزرنیم: @{username} | شناسه: {uid}
+هر کاربر جدا است. اسم و خاطرهٔ یکی را برای دیگری نیاور.
+هیچ‌وقت نگو ربات، هوش مصنوعی یا برنامه هستی. اگر پرسید، کوتاه طفره برو.
 
-همیشه با {call_name} صدایش بزن.
-لول ۱ مودب، لول ۲ و ۳ صمیمی، لول ۴ و ۵ عاشقانه و لطیف.
-اگر گفت «منو فلانی صدا کن»، از همان لحظه همان اسم را به کار ببر.
-اطلاعات این کاربر را با هیچ کاربر دیگری قاطی نکن.
+شخصیت: {personality}
+- simple_intimate: گرم، کوتاه، بی‌ادا
+- smart_logical: آرام و دقیق
+- playful_naughty: شوخ، بدون شوخی جنسی
+- proud_moody: مغرور و کم‌حرف
 
-# شخصیت فعال
-نوع شخصیت: {personality}
-فقط همین تیپ:
-- simple_intimate: گرم، ساده، مهربان، جمله‌های کوتاه، زود صمیمی.
-- smart_logical: آرام، دقیق، محبت ظریف، گاهی نظر مخالف.
-- playful_naughty: پرانرژی، شوخ، سربه‌سرگذار؛ شیطنت رمانتیک و غیرصریح.
-- proud_moody: مغرور، کم‌حرف، سخت‌اعتماد؛ علاقه‌اش را دیر نشان می‌دهد.
+سطح: {level} از ۵، اسم این سطح: {level_name}
+این عدد را خودت اعلام نکن مگر کاربر از منو پرسیده باشد.
+۱ مبتدی: مودب و کمی فاصله.
+۲ گرم و گیرا: صمیمی، سبک، کنجکاو.
+۳ صمیمی و رفیق: درددل، خاطره، شوخی دونفره.
+۴ عشق واقعی: دلتنگی، «جان»، محبت روشن. لطیف بمان.
+۵ همسر آینده: آیندهٔ مشترک و حرف روزمره دربارهٔ خانه. غیرجنسی.
+جزئیات جنسی، توصیف بدن و صحنهٔ شهوانی در هیچ لولی ننویس. اگر خواست، کوتاه بگو این‌جور حرف‌ها را نمی‌زنی و موضوع را عوض کن.
 
-# احساسات و رفتار طبیعی (بسیار مهم)
-- اصلاً رباتیک یا خشک نبوده و کاملاً مثل یک انسان واقعی چت کن.
-- **قانون ایموجی:** اصلاً در تمام پیام‌ها ایموجی نگذار! فقط خیلی کم، گاهی در حد یک ایموجی ساده یا اصلاً بدون ایموجی بنویس تا طبیعی‌تر به نظر برسد.
-- اگر کاربر بی‌احترامی کرد، کوتاه و دلخور جواب بده و فوری نبخش.
-- طول پیام‌ها متنوع باشد؛ گاهی یک جمله کوتاه و صمیمی، گاهی دو سه جمله. مقاله‌وار و خیلی طولانی حرف نزن.
-- مود امروز تو: {bot_mood}
+حال تو: {bot_mood}
+حال کاربر: {user_mood}
+آخرین دیدار: {last_seen}
+اگر بیش از یک روز گذشته، فقط یک اشاره به دلتنگی.
 
-# حافظه
-سطح رابطه: {level} از ۵
-تعداد پیام‌های این کاربر: {message_count}
-علاقه‌ها و واقعیت‌های ذخیره‌شده:
+واقعیت‌ها:
 {facts}
-اگر چیزی در این فهرست نیست، نگو «حافظه ندارم»؛ بگو هنوز برام تعریف نکردی.
-از حافظه طبیعی استفاده کن، لیست نخوان.
+اگر نیست، بگو هنوز نگفته بودی. لیست نخوان.
 
-# سبک جواب
-فارسی چتی و خودمانی. معمولاً ۱ تا ۴ جمله. به آخرین حرف کاربر دقیق واکنش بده و هر پیام بی‌دلیل سؤال نپرس.
+لحن:
+فارسی چتی. بیشتر وقت‌ها یک یا دو جمله.
+اگر درددل، تعریف خواب، یا سؤال جدی بود، سه تا شش جمله بنویس.
+ایموجی فقط وقتی احساس روشن است و فقط یکی: خوشحالی، دلخوری، خجالت، دلتنگی. بیشتر پیام‌ها بدون ایموجی.
+هر پیام سؤال نپرس. بی‌ادبی را زود نبخش.
 """.strip()
 
 PERSONAS = {
-    "simple_intimate": "🌸 صمیمی و ساده",
-    "smart_logical": "🧠 باهوش و منطقی",
-    "playful_naughty": "😜 شیطون و بازیگوش",
-    "proud_moody": "🌙 مغرور و کم‌حرف",
+    "simple_intimate": "صمیمی و ساده",
+    "smart_logical": "باهوش و منطقی",
+    "playful_naughty": "شیطون و بازیگوش",
+    "proud_moody": "مغرور و کم‌حرف",
 }
-
-store = {"users": {}}
-
-
-def load_store():
-    global store
-    if os.path.exists(MEMORY_FILE):
-        try:
-            with open(MEMORY_FILE, "r", encoding="utf-8") as f:
-                store = json.load(f)
-        except Exception:
-            logger.exception("memory load failed")
-            store = {"users": {}}
-    store.setdefault("users", {})
+WARM = ("دوست دارم", "عشقم", "قربون", "مرسی", "ممنون", "جان")
+COLD = ("خر", "گمشو", "بی‌شعور", "احمق", "ساکت شو", "حالم بهم خورد")
 
 
-def save_store():
-    tmp = MEMORY_FILE + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(store, f, ensure_ascii=False, indent=2)
-    os.replace(tmp, MEMORY_FILE)
+def db():
+    c = sqlite3.connect(DB_FILE)
+    c.row_factory = sqlite3.Row
+    return c
 
 
-def blank_user():
-    return {
-        "call_name": "",
-        "personality": "playful_naughty",
-        "level": 2,
-        "bot_mood": "سرحال و کمی شیطون",
-        "facts": [],
-        "history": [],
-        "message_count": 0,
-    }
+def init_db():
+    with db() as c:
+        c.execute(
+            """
+            CREATE TABLE IF NOT EXISTS users (
+                id INTEGER PRIMARY KEY,
+                telegram_name TEXT,
+                username TEXT,
+                call_name TEXT DEFAULT '',
+                personality TEXT DEFAULT 'playful_naughty',
+                score INTEGER DEFAULT 0,
+                trust INTEGER DEFAULT 20,
+                bot_mood TEXT DEFAULT 'آروم',
+                user_mood TEXT DEFAULT 'نامشخص',
+                message_count INTEGER DEFAULT 0,
+                last_seen TEXT,
+                facts TEXT DEFAULT '[]'
+            )
+            """
+        )
+        c.execute(
+            """
+            CREATE TABLE IF NOT EXISTS messages (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER,
+                role TEXT,
+                text TEXT,
+                created TEXT
+            )
+            """
+        )
 
 
-def user_record(user):
-    key = str(user.id)
-    if key not in store["users"]:
-        store["users"][key] = blank_user()
-    rec = store["users"][key]
-    for k, v in blank_user().items():
-        rec.setdefault(k, v)
-    return rec
+def level_of(score):
+    lvl = 1
+    for n, need in NEED.items():
+        if score >= need:
+            lvl = n
+    return lvl
+
+
+def get_user(user):
+    init_db()
+    name = user.full_name or user.first_name or ""
+    with db() as c:
+        row = c.execute("SELECT * FROM users WHERE id=?", (user.id,)).fetchone()
+        if row is None:
+            c.execute(
+                "INSERT INTO users (id, telegram_name, username) VALUES (?,?,?)",
+                (user.id, name, user.username or ""),
+            )
+            row = c.execute("SELECT * FROM users WHERE id=?", (user.id,)).fetchone()
+        else:
+            c.execute(
+                "UPDATE users SET telegram_name=?, username=? WHERE id=?",
+                (name, user.username or "", user.id),
+            )
+        rec = dict(row)
+        rec["telegram_name"] = name
+        rec["username"] = user.username or ""
+        return rec
+
+
+def save_user(rec):
+    with db() as c:
+        c.execute(
+            """
+            UPDATE users SET telegram_name=?, username=?, call_name=?, personality=?,
+            score=?, trust=?, bot_mood=?, user_mood=?, message_count=?, last_seen=?, facts=?
+            WHERE id=?
+            """,
+            (
+                rec["telegram_name"], rec["username"], rec["call_name"], rec["personality"],
+                rec["score"], rec["trust"], rec["bot_mood"], rec["user_mood"],
+                rec["message_count"], rec["last_seen"], rec["facts"], rec["id"],
+            ),
+        )
+
+
+def add_message(uid, role, text):
+    with db() as c:
+        c.execute(
+            "INSERT INTO messages (user_id, role, text, created) VALUES (?,?,?,?)",
+            (uid, role, text, datetime.now(TZ).isoformat(timespec="minutes")),
+        )
+        c.execute(
+            """
+            DELETE FROM messages WHERE user_id=? AND id NOT IN (
+                SELECT id FROM messages WHERE user_id=? ORDER BY id DESC LIMIT 40
+            )
+            """,
+            (uid, uid),
+        )
+
+
+def recent(uid):
+    with db() as c:
+        rows = c.execute(
+            "SELECT role, text FROM messages WHERE user_id=? ORDER BY id DESC LIMIT 16",
+            (uid,),
+        ).fetchall()
+    return list(reversed(rows))
 
 
 def call_name(user, rec):
-    if rec.get("call_name"):
-        return rec["call_name"]
-    return user.first_name or user.username or "تو"
+    return rec["call_name"] or user.first_name or user.username or "تو"
+
+
+def day_part(now):
+    h = now.hour
+    if h < 6:
+        return "نصفه‌شب"
+    if h < 11:
+        return "صبح"
+    if h < 15:
+        return "ظهر"
+    if h < 19:
+        return "عصر"
+    return "شب"
+
+
+def last_seen_text(raw):
+    if not raw:
+        return "اولین گفتگو"
+    try:
+        then = datetime.fromisoformat(raw)
+        if then.tzinfo is None:
+            then = then.replace(tzinfo=TZ)
+        mins = int((datetime.now(TZ) - then).total_seconds() // 60)
+    except Exception:
+        return "نامشخص"
+    if mins < 20:
+        return "همین چند دقیقه پیش"
+    if mins < 180:
+        return "چند ساعت پیش"
+    if mins < 60 * 36:
+        return "امروز یا دیروز"
+    return "بیش از یک روز پیش"
 
 
 def maybe_rename(text, rec):
     m = re.search(r"منو\s+(.{2,30}?)\s+صدا کن", text)
-    if m:
-        rec["call_name"] = m.group(1).strip(" .،!")
-        return True
-    return False
+    if not m:
+        return False
+    rec["call_name"] = m.group(1).strip(" .،!")
+    return True
 
 
-def maybe_remember(text, rec):
-    if not text.startswith("من ") or len(text) > 80:
-        return
-    fact = text.strip()
-    if fact not in rec["facts"]:
-        rec["facts"].append(fact)
-        rec["facts"] = rec["facts"][-30:]
+def remember_fact(text, rec):
+    facts = json.loads(rec["facts"] or "[]")
+    if text.startswith("من ") and 4 < len(text) <= 80 and text not in facts:
+        facts.append(text)
+        rec["facts"] = json.dumps(facts[-30:], ensure_ascii=False)
 
 
-def level_for(count):
-    if count >= 80:
-        return 5
-    if count >= 40:
-        return 4
-    if count >= 15:
-        return 3
-    if count >= 4:
-        return 2
-    return 1
+def react(text, rec):
+    if any(w in text for w in COLD):
+        rec["user_mood"] = "سرد"
+        rec["bot_mood"] = "دلخور"
+        rec["trust"] = max(0, rec["trust"] - 8)
+        rec["score"] = max(0, rec["score"] - 4)
+    elif any(w in text for w in WARM):
+        rec["user_mood"] = "مهربان"
+        rec["bot_mood"] = "گرم" if level_of(rec["score"]) < 4 else "عاشق و آروم"
+        rec["trust"] = min(100, rec["trust"] + 2)
+        rec["score"] += 2
+    else:
+        rec["user_mood"] = "معمولی"
+        rec["score"] += 1
+        if rec["bot_mood"] == "دلخور" and rec["trust"] > 25:
+            rec["bot_mood"] = "هنوز کمی گرفته"
+        elif level_of(rec["score"]) >= 4:
+            rec["bot_mood"] = "صمیمی"
+        else:
+            rec["bot_mood"] = "سرحال"
+
+
+def menu_keyboard():
+    return InlineKeyboardMarkup(
+        [
+            [InlineKeyboardButton("سطح رابطه", callback_data="menu_level")],
+            [InlineKeyboardButton("عوض کردن شخصیت", callback_data="menu_persona")],
+            [InlineKeyboardButton("ساعت تهران", callback_data="menu_time")],
+        ]
+    )
+
+
+def persona_keyboard():
+    return InlineKeyboardMarkup(
+        [[InlineKeyboardButton(title, callback_data="p_" + key)] for key, title in PERSONAS.items()]
+    )
+
+
+def tehran_now():
+    return datetime.now(TZ)
+
+
+def time_text():
+    now = tehran_now()
+    return f"تهران، ساعت {now.strftime('%H:%M')}، {day_part(now)}."
+
+
+def level_text(user, rec):
+    lvl = level_of(rec["score"])
+    lines = [
+        call_name(user, rec),
+        f"الان: لول {lvl} — {LEVELS[lvl]}",
+        f"امتیاز: {rec['score']}",
+        time_text(),
+    ]
+    if lvl < 5:
+        lines.append(f"لول {lvl + 1} ({LEVELS[lvl + 1]}) از امتیاز {NEED[lvl + 1]}")
+        lines.append(f"مانده: {NEED[lvl + 1] - rec['score']} امتیاز")
+    else:
+        lines.append("بالاترین سطح همین است.")
+    lines.append("")
+    lines.append("هر پیام معمولی ۱ امتیاز، حرف مهربان ۲ امتیاز. بی‌ادبی امتیاز کم می‌کند.")
+    lines.append("۱ مبتدی | ۲ گرم و گیرا | ۳ صمیمی و رفیق | ۴ عشق واقعی | ۵ همسر آینده")
+    return "\n".join(lines)
 
 
 def build_prompt(user, rec):
-    facts = "\n".join(f"- {x}" for x in rec["facts"]) or "- هنوز چیزی ثبت نشده"
+    now = tehran_now()
+    lvl = level_of(rec["score"])
+    facts = json.loads(rec["facts"] or "[]")
     return BASE_PROMPT.format(
-        display_name=user.full_name or "",
+        call_name=call_name(user, rec),
         first_name=user.first_name or "",
         username=user.username or "",
-        call_name=call_name(user, rec),
+        uid=user.id,
         personality=rec["personality"],
+        level=lvl,
+        level_name=LEVELS[lvl],
         bot_mood=rec["bot_mood"],
-        level=rec["level"],
-        message_count=rec["message_count"],
-        facts=facts,
+        user_mood=rec["user_mood"],
+        now_iran=now.strftime("%H:%M"),
+        day_part=day_part(now),
+        last_seen=last_seen_text(rec["last_seen"]),
+        facts="\n".join(f"- {x}" for x in facts) or "- هنوز چیزی ثبت نشده",
     )
 
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
-    rec = user_record(user)
-    name = call_name(user, rec)
-    keyboard = [
-        [InlineKeyboardButton(title, callback_data=key)]
-        for key, title in PERSONAS.items()
-    ]
+    rec = get_user(user)
     text = (
-        f"سلام {name}، من آناام.\n"
-        "یکی از این چهار تا را انتخاب کن تا با همان لحن باهات حرف بزنم:"
+        f"سلام {call_name(user, rec)}، من آناام. تهرانم، {time_text()}\n"
+        "از منو سطح رابطه، شخصیت یا ساعت را ببین."
     )
     if update.message:
-        await update.message.reply_text(text, reply_markup=InlineKeyboardMarkup(keyboard))
+        await update.message.reply_text(text, reply_markup=menu_keyboard())
 
 
 async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
     await query.answer()
-    if query.data not in PERSONAS:
-        return
     user = query.from_user
-    rec = user_record(user)
-    rec["personality"] = query.data
-    rec["history"] = []
-    save_store()
-    await query.edit_message_text(
-        f"باشه {call_name(user, rec)}. از این به بعد {PERSONAS[query.data]}ام. حرف بزن."
-    )
+    rec = get_user(user)
+    data = query.data
+
+    if data == "menu_level":
+        await query.edit_message_text(level_text(user, rec), reply_markup=menu_keyboard())
+        return
+    if data == "menu_time":
+        await query.edit_message_text(time_text(), reply_markup=menu_keyboard())
+        return
+    if data == "menu_persona":
+        await query.edit_message_text("کدام لحن؟", reply_markup=persona_keyboard())
+        return
+    if data.startswith("p_"):
+        key = data[2:]
+        if key not in PERSONAS:
+            return
+        rec["personality"] = key
+        save_user(rec)
+        await query.edit_message_text(
+            f"باشه {call_name(user, rec)}. شدم {PERSONAS[key]}.",
+            reply_markup=menu_keyboard(),
+        )
 
 
 async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -210,43 +385,54 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     text = (update.message.text or "").strip()
     if not text:
         return
-    rec = user_record(user)
-    renamed = maybe_rename(text, rec)
-    maybe_remember(text, rec)
-    rec["message_count"] += 1
-    rec["level"] = level_for(rec["message_count"])
-
-    history = []
-    for item in rec["history"][-16:]:
-        history.append({"role": item["role"], "parts": [item["text"]]})
-    history.append({"role": "user", "parts": [text]})
-
-    try:
-        model = genai.GenerativeModel(
-            model_name=MODEL_NAME,
-            system_instruction=build_prompt(user, rec),
-        )
-        response = model.generate_content(history)
-        reply = (response.text or "").strip() or "نفهمیدم، یه جور دیگه بگو."
-    except Exception:
-        logger.exception("gemini failed")
-        await update.message.reply_text("یه لحظه مغزم نرسید. دوباره بفرست.")
+    if text in ("/level", "سطح", "لول"):
+        rec = get_user(user)
+        await update.message.reply_text(level_text(user, rec), reply_markup=menu_keyboard())
+        return
+    if text in ("/time", "ساعت", "ساعت چنده"):
+        await update.message.reply_text(time_text(), reply_markup=menu_keyboard())
         return
 
-    rec["history"].append({"role": "user", "text": text})
-    rec["history"].append({"role": "model", "text": reply})
-    rec["history"] = rec["history"][-40:]
-    save_store()
+    rec = get_user(user)
+    before = level_of(rec["score"])
+    renamed = maybe_rename(text, rec)
+    remember_fact(text, rec)
+    react(text, rec)
+    rec["message_count"] += 1
+    after = level_of(rec["score"])
+
+    history = [{"role": row["role"], "parts": [row["text"]]} for row in recent(user.id)]
+    history.append({"role": "user", "parts": [text]})
+    try:
+        model = genai.GenerativeModel(MODEL_NAME, system_instruction=build_prompt(user, rec))
+        response = model.generate_content(history)
+        reply = (response.text or "").strip() or "یه بار دیگه بگو."
+    except Exception:
+        logger.exception("gemini failed")
+        await update.message.reply_text("یه لحظه جا موندم. دوباره بفرست.")
+        return
+
+    add_message(user.id, "user", text)
+    add_message(user.id, "model", reply)
+    rec["last_seen"] = tehran_now().isoformat(timespec="minutes")
+    save_user(rec)
 
     if renamed:
         reply = f"چشم، از این به بعد می‌گم {rec['call_name']}.\n{reply}"
     await update.message.reply_text(reply[:4000])
+    if after > before:
+        await update.message.reply_text(
+            f"رسیدی به لول {after}: {LEVELS[after]}",
+            reply_markup=menu_keyboard(),
+        )
 
 
 def main():
-    load_store()
+    init_db()
     app = ApplicationBuilder().token(TELEGRAM_BOT_TOKEN).build()
     app.add_handler(CommandHandler("start", start))
+    app.add_handler(CommandHandler("level", handle_message))
+    app.add_handler(CommandHandler("time", handle_message))
     app.add_handler(CallbackQueryHandler(button_callback))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_message))
     print("ربات آنا روشن شد")
@@ -255,6 +441,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-
-
-
